@@ -1,240 +1,127 @@
-**PROJECT 3: Government District Collectorate / Public Sector WAN Architecture**
+# Secure District Collectorate WAN — High-Level Design v2.0
 
-**Document Version:** 1.0
+**Status:** Approved direction; proposed design, not yet implemented or validated.  
+**Date:** 2026-12-07 | **Platform:** GNS3 on Kali Linux  
+**Scope:** Fictional public-sector enterprise lab; no real government systems or data.
 
-**Target Platform:** Cisco IOS-XE / FortiGate NGFW / GNS3 / Cisco Packet Tracer
+## 1. Objectives and design decisions
+Connect district HQ, two Tehsil offices, a Block office and a simulated State Data Center (SDC). Provide encrypted branch connectivity, least-privilege application access, redundant HQ switching, dual-provider WAN resilience and centralized operations. Use collapsed core rather than three-tier campus because of lab scale. Separate underlay from overlay. Do not claim government compliance, production throughput, or HA until tested.
 
----
-
-## 1. Executive Summary & Critical Requirements
-
-Government District Collectorate (Zila Panchayat/DC Office) Networks WAN-heavy aur high-security environments hote hain. Ye central headquarter ko multiple sub-divisional offices (Tehsils, Blocks, aur Municipalities) se connect karte hain. Security compliance, strict access controls, and encrypted site-to-site communication yahan top priority hoti hain.
-
-### Key Functional & Compliance Requirements:
-
-1. **Secure WAN Interconnectivity:** HQ (District Collectorate) aur Remote Branches (Tehsils/Blocks) ke beech public internet over **Hub-and-Spoke IPsec VPN Tunnels**.
-
-
-2. **Strict Access Isolation:** Public Citizen Kiosks, Revenue/Tax Records, and IAS Officer/Administrative Workstations ko Access Control Lists (ACLs) se completely separate rakhna.
-
-
-3. **Centralized Logging & Audit:** Mandatory **Syslog & SNMPv3 logging** for security audits.
-
-
-4. **Gateway & Edge Protection:** Dual ISP connectivity with **FortiGate NGFW** for deep packet inspection, IPS, and Web Filtering.
-
-
-
----
-
-## 2. Network Topology & WAN Architecture
-
-Central Collectorate HQ ko **Hub** banakar saare Tehsil/Block offices (**Spokes**) ko encrypted IPsec VPNs se joda gaya hai:
-
+## 2. Logical topology
 ```text
-                        [ Central State Data Center / Public WAN ]
-                                            │
-                         [ Dual FortiGate NGFW (HA Pair) ]
-                                            │
-                 ┌──────────────────────────┴──────────────────────────┐
-                 │                                                     │
-          [ HQ Core Switch 1 ] ═════════ EtherChannel ═════════ [ HQ Core Switch 2 ]
-          (Active HSRP Master)         (802.1AX)             (Standby HSRP Slave)
-                 │                                                     │
-                 └──────────────────────────┬──────────────────────────┘
-                                            │
-                       [ IPsec Encrypted WAN Overlay Tunnels ]
-                                            │
-            ┌───────────────────────────────┼───────────────────────────────┐
-            │                               │                               │
-    [ Tehsil-1 Router ]             [ Tehsil-2 Router ]             [ Block-1 Router ]
-      (Spoke Branch)                  (Spoke Branch)                  (Spoke Branch)
-            │                               │                               │
-     (Subnet 10.30.1.0/24)          (Subnet 10.30.2.0/24)          (Subnet 10.30.3.0/24)
+              ISP-A -------- ISP-B
+               |  \          /  |
+               |   simulated    |
+               |   WAN fabric   |
+               +-------+--------+
+                       |
+          HQ VPN/security edge (FW-HQ or IOS hub)
+                       |
+            HQ routed transit / zone trunks
+                CORE-1 === CORE-2
+                  | \       / |
+                  |  ACCESS-1 |
+                  |  ACCESS-2 |
+                  +-- HQ users/services
 
+   ISP fabric also connects:
+     R-T1 -- SW-T1 -- Tehsil-1 clients
+     R-T2 -- SW-T2 -- Tehsil-2 clients
+     R-B1 -- SW-B1 -- Block clients
+     R-SDC -- SDC application server
+
+   Logical encrypted tunnels: each remote site <--> HQ hub
 ```
+Physical dual ISP links are provisioned at HQ; remote sites start with one uplink each, then add a second uplink where feasible. Each ISP is an isolated simulated router, not a live Internet connection. SDC is a fourth remote site with its own encrypted tunnel. ISP routing carries only public test prefixes, never internal 10.30/16 routes. No cross-chassis EtherChannel unless actual stacking/MLAG support is demonstrated. Access uplinks are independent trunks controlled by STP; inter-core LACP bundle uses two links.
 
----
+## 3. IP plan
+Enterprise 10.30.0.0/16, RFC1918. Site reservations are not blanket permitted networks.
 
-## 3. Comprehensive IP Addressing & Subnetting Matrix
+| Site | Reservation | Initial LAN |
+|---|---|---|
+| HQ | 10.30.0.0/20 | See VLAN table |
+| Tehsil-1 | 10.30.16.0/20 | 10.30.16.0/24 |
+| Tehsil-2 | 10.30.32.0/20 | 10.30.32.0/24 |
+| Block | 10.30.48.0/20 | 10.30.48.0/24 |
+| State DC | 10.30.64.0/20 | 10.30.64.0/24 |
+| Internal transit | 10.30.240.0/24 | /30 links |
+| Tunnel transit | 10.30.241.0/24 | /30 per tunnel |
+| Loopbacks | 10.30.255.0/24 | /32 per router |
 
-**Supernet Base IP:** `10.30.0.0/16` (RFC 1918 Private IP Space)
+| VLAN | Function | Subnet | Gateway owner |
+|---|---|---|---|
+| 300 | Network management | 10.30.1.0/24 | Core HSRP |
+| 310 | Administration | 10.30.2.0/24 | Core HSRP |
+| 320 | Revenue | 10.30.3.0/24 | Core HSRP |
+| 330 | Finance | 10.30.4.0/24 | Core HSRP |
+| 340 | Citizen service | 10.30.5.0/24 | Firewall |
+| 350 | Internal servers | 10.30.6.0/24 | Firewall |
+| 360 | DMZ | 10.30.7.0/24 | Firewall |
+| 370 | Guest | 10.30.8.0/23 | Firewall |
+| 380 | CCTV/IoT | 10.30.10.0/24 | Firewall |
+| 390 | Monitoring/audit | 10.30.11.0/24 | Core HSRP |
+| 998 | Unused native | None | None |
+| 999 | Parking | None | None |
 
-| Location / Zone | VLAN ID | IP Subnet Space | Subnet Mask | Virtual Gateway (HSRP)
+For core-owned VLANs use .1 VIP, .2 CORE-1 and .3 CORE-2; firewall-owned VLANs use .1 on the firewall (HA virtual address only if supported and tested). Remote LAN gateway .1. Firewall-owned VLANs are L2-only on cores; no competing SVIs. Apply ingress ACLs on both core switches for core-routed traffic; firewall inspection is mandatory across firewall zones and WAN. If firewall license blocks this model, use OPNsense or explicitly redesign using IOS ACLs and document limitations; no silent bypass.
 
- | Core Switch 1 (Active)
+## 4. Routing and resilience
+- Campus: HSRPv2 where supported; align STP root and active gateway, track upstream reachability and validate preemption. LACP inter-core. PortFast/BPDU Guard on endpoint ports only; unused ports shutdown.
+- Initial overlay: route-based IKEv2 IPsec with compatible endpoints; test VTI support before selection. If incompatible, use GRE over IPsec on supported IOS endpoints; if only policy-based IPsec is available, use static routes and do not claim OSPF adjacency over crypto maps.
+- OSPF area 0 across actual routed transit/tunnels; passive LAN interfaces, explicit router IDs. Optional multi-area branch LANs after base succeeds, with summaries only at appropriate ABRs. No remote subnet network statements on HQ unless locally present.
+- Dual ISP: monitored primary route and secondary route; IP SLA/track or firewall link monitor subject to support. Validate tunnel re-establishment and recovery, not just route change. No claim of zero downtime.
+- Use TEST-NET documentation addresses (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) for simulated public links.
+- NAT/PAT only for simulated Internet egress; private VPN traffic excluded. Check MTU/MSS and return routing.
+- Firewall HA optional stretch goal requiring two licensed compatible instances, heartbeat/state sync, equivalent interfaces and sufficient memory. Baseline single firewall is a documented SPOF.
 
- | Core Switch 2 (Standby)
+## 5. Security policy
+Default deny between zones; allow explicitly required sources, destinations and ports; stateful return traffic where supported.
+| Source | Destination | Service | Decision |
+|---|---|---|---|
+| Citizen service | DMZ portal | TCP 443 | Allow |
+| Citizen/guest | Admin, finance, database, management | Any | Deny/log |
+| Guest | Simulated Internet | DNS to approved resolver, HTTP/S | Allow |
+| Revenue and authorized branches | SDC application | TCP 443 | Allow |
+| Branch | Other branches | Any | Deny/log at hub |
+| Admin | Authorized internal app | TCP 443 | Allow |
+| Management jump host | Managed devices | SSH/HTTPS, approved SNMP polling | Allow |
+| Devices | Audit/NTP services | Syslog, NTP, SNMP traps as configured | Allow |
+| CCTV/IoT | Designated collector | Explicit service only | Allow |
+| Other flows | Any | Any | Deny |
 
- | WAN / Security Profile |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **HQ Management & Servers** | VLAN 300 | `10.30.10.0/24` | `255.255.255.0` | `10.30.10.1` | `10.30.10.2` | `10.30.10.3` | Internal Syslog, Database & Active Directory |
-| **IAS/Collectorate Admin** | VLAN 310 | `10.30.11.0/24` | `255.255.255.0` | `10.30.11.1` | `10.30.11.2` | `10.30.11.3` | Full Access to Revenue & Confidential Files |
-| **Public Service Desk / Seva Kendra** | VLAN 320 | `10.30.12.0/23` | `255.255.254.0` | `10.30.12.1` | `10.30.12.2` | `10.30.12.3` | Restricted Public Portal Access Only |
-| **Public Wi-Fi (Kiosk Zone)** | VLAN 330 | `10.30.14.0/23` | `255.255.254.0` | `10.30.14.1` | `10.30.14.2` | `10.30.14.3` | Isolated Internet Access Only |
-| **Tehsil-1 Remote Branch** | Branch N/A | `10.30.21.0/24` | `255.255.255.0` | `10.30.21.1` | N/A (Spoke Router) | N/A | Connected via IPsec Tunnel |
-| **Tehsil-2 Remote Branch** | Branch N/A | `10.30.22.0/24` | `255.255.255.0` | `10.30.22.1` | N/A (Spoke Router) | N/A | Connected via IPsec Tunnel |
+No direct public database access. Application-to-database rules only if a separate backend is built. Use SSHv2, unique lab credentials, SNMPv3 authPriv where supported, NTP, centralized Syslog and optional AAA. Do not publish secrets or actual credentials; sanitize configs and captures. Prior v1 sample credential must not be reused; if ever used, rotate it. IDS/IPS/web filtering only claim when licensed and validated.
 
----
+## 6. Resource envelope
+Host: Ryzen 5 5500U, 6 cores/12 threads, 13 GiB usable RAM, 6.7 GiB available at measurement, 118 GiB free storage, /dev/kvm present. KVM permission and appliance boot remain unverified. Start with 2 routers + 3 switches + VPCS (~2 GiB configured allocation); activate only necessary nodes. Full baseline estimated 7.75 GiB nominal guest allocation plus overhead; not safe to assume simultaneous operation with current available RAM. See [inventory](docs/DEVICE-INVENTORY.md) for alternatives and staged activation.
 
-## 4. Security Policy & Access Control Matrix
+## 7. Acceptance tests
+| ID | Test | Expected evidence |
+|---|---|---|
+| T01 | VLAN/trunk and LACP | show vlan, interfaces trunk, etherchannel summary |
+| T02 | Gateway/core failure | HSRP state, STP topology, timed packet loss |
+| T03 | WAN underlay | neighbor reachability, route tables, traceroute |
+| T04 | VPN establishment | IKE/IPsec SA, encaps/decaps, capture shows ESP or UDP4500 |
+| T05 | Authorized branch HTTPS | curl response and application/firewall log |
+| T06 | Branch-to-branch denied | failed connection plus deny counter/log |
+| T07 | Guest/citizen isolation | positive and negative service tests |
+| T08 | Primary ISP failure | route/tunnel recovery and measured interruption |
+| T09 | NAT exclusion | translation table and VPN capture |
+| T10 | Audit/monitoring | timestamped syslog, SNMPv3 poll if supported |
+| T11 | MTU troubleshooting | packet size tests and captures |
+| T12 | Configuration persistence | save/reload and retest |
 
-### A. Extended Access Control List (ACL) Policies
+Record actual results, date, evidence and pass/fail. Negative tests require logs or counters; ping failure alone is not proof of security. No test currently marked passed.
 
-1. **Public Kiosks (VLAN 330) & Service Desk (VLAN 320):** Cannot access Admin VLAN (`10.30.11.0/24`) or Central Database Servers (`10.30.10.0/24`).
+## 8. Delivery gates
+0. Image boot, feature and license preflight.
+1. LLD (interface mapping and addressing), physical topology.
+2. L2 campus; verify before proceeding.
+3. L3 and first-hop redundancy.
+4. WAN underlay.
+5. Firewall zones and routing.
+6. IPsec overlay and failover.
+7. Services, monitoring and hardening.
+8. Packet journeys, break/fix, evidence and interview Q&A.
+9. Optional scale/HA extensions.
 
-
-2. **Remote Branch Offices:** Tehsil offices can access land records database (`10.30.10.50`), but inter-tehsil communication is blocked at the HQ Firewall.
-
-
-
----
-
-## 5. Cisco IOS Configuration Blueprints
-
-### A. Central HQ Core Switch 1 (Primary Active HSRP & Route Hub)
-
-```cisco
-! --- Hostname & VLAN Definitions ---
-hostname Core-SW-GovHQ-01
-ip routing
-vlan 300,310,320,330
-vlan 300
- name HQ_Management_Servers
-vlan 310
- name Administrative_IAS
-vlan 320
- name Public_Service_Desk
-vlan 330
- name Public_Kiosk_WiFi
-
-! --- HSRP Gateway Redundancy Configuration ---
-interface Vlan300
- description Management_SVI
- ip address 10.30.10.2 255.255.255.0
- standby version 2
- standby 300 ip 10.30.10.1
- standby 300 priority 150
- standby 300 preempt
-
-interface Vlan310
- description Admin_SVI
- ip address 10.30.11.2 255.255.255.0
- standby version 2
- standby 310 ip 10.30.11.1
- standby 310 priority 150
- standby 310 preempt
-
-interface Vlan320
- description Public_Service_Desk_SVI
- ip address 10.30.12.2 255.255.254.0
- standby version 2
- standby 320 ip 10.30.12.1
- standby 320 priority 150
- standby 320 preempt
- ip access-group LOCK_PUBLIC_ACCESS in
-
-interface Vlan330
- description Kiosk_WiFi_SVI
- ip address 10.30.14.2 255.255.254.0
- standby version 2
- standby 330 ip 10.30.14.1
- standby 330 priority 150
- standby 330 preempt
- ip access-group ISOLATE_KIOSK_TRAFFIC in
-
-! --- Access Control Lists ---
-ip access-list extended LOCK_PUBLIC_ACCESS
- permit ip 10.30.12.0 0.0.1.255 host 10.30.10.50
- deny ip 10.30.12.0 0.0.1.255 10.30.11.0 0.0.0.255
- permit ip any any
-
-ip access-list extended ISOLATE_KIOSK_TRAFFIC
- deny ip 10.30.14.0 0.0.1.255 10.30.0.0 0.0.255.255
- permit ip any any
-
-! --- Dynamic OSPF Routing Over VPN Overlay ---
-router ospf 1
- router-id 10.30.10.2
- network 10.30.10.0 0.0.0.255 area 0
- network 10.30.11.0 0.0.0.255 area 0
- network 10.30.12.0 0.0.1.255 area 0
- network 10.30.21.0 0.0.0.255 area 10
- network 10.30.22.0 0.0.0.255 area 20
-
-! --- Central Logging Configuration ---
-logging host 10.30.10.100
-logging trap informations
-
-```
-
----
-
-### B. Remote Tehsil Branch Router (Spoke Site-to-Site IPsec VPN Config)
-
-```cisco
-hostname Tehsil-01-Router
-
-! --- WAN Interface & IPsec Tunnel Configuration ---
-interface GigabitEthernet0/0/0
- description Public_WAN_Interface
- ip address 203.0.113.10 255.255.255.252
- crypto map HQ_IPSEC_MAP
-
-interface GigabitEthernet0/0/1
- description Local_Tehsil_LAN
- ip address 10.30.21.1 255.255.255.0
-
-! --- IPsec Phase 1 (IKEv2 / IKEv1) ---
-crypto isakmp policy 10
- encr aes 256
- authentication pre-share
- group 14
- hash sha256
- lifetime 86400
-crypto isakmp key GovSecurePass2026! address 198.51.100.1
-
-! --- IPsec Phase 2 (Transform Set & Crypto Map) ---
-crypto ipsec transform-set GOV_TRANSFORM esp-aes 256 esp-sha256-hmac
-
-crypto map HQ_IPSEC_MAP 10 ipsec-isakmp
- set peer 198.51.100.1
- set transform-set GOV_TRANSFORM
- match address VPN_TRAFFIC_ACL
-
-ip access-list extended VPN_TRAFFIC_ACL
- permit ip 10.30.21.0 0.0.0.255 10.30.0.0 0.0.255.255
-
-```
-
----
-
-## 6. Verification & Audit Test Plan
-
-1. **IPsec Tunnel Connectivity:**
-* Run `show crypto ipsec sa` on the Tehsil Router. Verify `pkts encaps` and `pkts decaps` are incrementing.
-
-
-
-
-2. **Security & ACL Audit:**
-* Public Kiosk (`10.30.14.5`) se IAS Admin PC (`10.30.11.5`) ko ping karein. **FAIL (Destination Unreachable)** hona chahiye.
-
-
-* Tehsil-1 Branch (`10.30.21.5`) se Central Server (`10.30.10.50`) ko ping karein. **SUCCESS** hona chahiye.
-
-
-
-
-3. **Audit Log Check:**
-* Run `show logging` on Core Switch to confirm syslog messages are sent to Central Audit Server (`10.30.10.100`).
-
-
-
-
-
----
-
-**Project 3 (Government District WAN Architecture) Complete!** 🚀
-
-Batao, ab **Project 4: 🏬 E-Commerce Fulfillment Center / Central Warehouse (Like Blinkit/Amazon)** par move karein?
+Every module: objective, commands with rationale, RIB/FIB/MAC behavior, verification, checkpoint. See [implementation plan](docs/IMPLEMENTATION-PLAN.md). Original v1 remains in Git history.

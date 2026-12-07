@@ -1,0 +1,11 @@
+*.qcow2
+*.vmdk
+*.ova
+*.image
+*.bin
+*.lic
+*.key
+*.pem
+.env
+*.pcap
+*.pcapng

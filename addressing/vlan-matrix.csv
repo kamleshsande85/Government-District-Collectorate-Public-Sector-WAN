@@ -1,0 +1,13 @@
+vlan,role,subnet,gateway_owner,status
+300,Management,10.30.1.0/24,Core HSRP,planned
+310,Administration,10.30.2.0/24,Core HSRP,planned
+320,Revenue,10.30.3.0/24,Core HSRP,planned
+330,Finance,10.30.4.0/24,Core HSRP,planned
+340,Citizen,10.30.5.0/24,Firewall,planned
+350,Servers,10.30.6.0/24,Firewall,planned
+360,DMZ,10.30.7.0/24,Firewall,planned
+370,Guest,10.30.8.0/23,Firewall,planned
+380,CCTV-IoT,10.30.10.0/24,Firewall,planned
+390,Audit,10.30.11.0/24,Core HSRP,planned
+998,Native unused,,None,planned
+999,Parking,,None,planned
